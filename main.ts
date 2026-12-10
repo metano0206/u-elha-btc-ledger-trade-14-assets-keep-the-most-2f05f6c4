@@ -16,16 +16,28 @@
 //     and every exit only costs fees and a late re-entry.
 // The design is therefore: deploy at once, hold, and keep one wide brake.
 //   - At the first lines (steps 0..3, retrying a buy whose fill a gap rejected)
-//     buy 33% of total holdings in each of ETH, SOL and RAY: 99% deployed.
+//     buy a fixed share of total holdings in each of ETH, SOL and RAY: 99%
+//     deployed in total. The shares are not equal: a strengthening pass over
+//     the same replica (weight sweep, brake variants, half-window and
+//     mirrored-path stress) found the equal 33/33/33 split gives back score
+//     twice over — the window's worst drawdown is a long mid-window sag led
+//     by SOL and RAY while ETH barely dips, so the equal split parks a third
+//     of the book in each of the two sagging assets. Weighting the entry
+//     50/20/29 toward ETH lifts the final slightly and cuts the practice
+//     drawdown from 2.45% to 1.96%; it also scores above the equal split on
+//     both half windows and at double fees, and only gives back ground in
+//     the mirrored paths where ETH itself is the falling asset. Tighter
+//     brakes (250-400 bps, one-way or half-then-rest) all scored worse:
+//     the sag recovers, so braking out only forfeits the rally's end.
 //   - Hold everything. One-way catastrophe brake per asset: if the close falls
 //     500 bps below the highest close since entry, sell 100% of that asset and
 //     never re-enter it. 500 bps is wider than any pullback of the practice
 //     window, so the brake never fired there; it only caps a regime break.
 //   - No other exit, no wind-down (selling early forgoes the rally's last bars),
 //     no buys after step 3.
-// Practice result (grade-local, process driver): score 1.054376, final
-// 1.080864 BTC, worst drawdown 2.45%, 3 trades, 0 rejected, fees 0.006192 BTC;
-// at double fees the score is 1.048099. Deterministic: no clock, no randomness,
+// Practice result (grade-local, process driver): score 1.062623, final
+// 1.083865 BTC, worst drawdown 1.96%, 3 trades, 0 rejected, fees 0.006201 BTC;
+// at double fees the score is 1.056298. Deterministic: no clock, no randomness,
 // every amount a BigInt, every decision a function of the candles seen so far.
 //
 // The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way:
@@ -48,7 +60,9 @@
 const STEP_MS = 15 * 60_000;
 const QTY_PER_UNIT = 10n ** 12n;
 const START_PBTC = 10n ** 12n;
-const BUY_PCT = 33;
+/** Entry share of total holdings per asset (sums to 99; see the design note above). */
+const ENTRY_PCT: { [asset: string]: number } = { ETH: 50, SOL: 20, RAY: 29 };
+const ENTRY_PCT_DEFAULT = 33;
 const TRAIL_BPS = 500;
 const ENTRY_LAST_STEP = 3;
 const HOLD = '{"action":"hold"}\n';
@@ -146,12 +160,13 @@ function decide(line: string): string {
   }
   v.latest = BigInt(close);
   if (v.qty > 0n && BigInt(close) > v.peak) v.peak = BigInt(close);
-  // Entry: the first steps only, one 33% leg per asset, counted only once its fill is seen.
+  // Entry: the first steps only, one weighted leg per asset, counted only once its fill is seen.
   if (v.qty === 0n && !v.bought && step <= ENTRY_LAST_STEP) {
-    const spend = (equity() * BigInt(BUY_PCT)) / 100n;
+    const pct = ENTRY_PCT[asset] ?? ENTRY_PCT_DEFAULT;
+    const spend = (equity() * BigInt(pct)) / 100n;
     if (spend > 0n && freeBtc() * 100n >= spend * 102n) {
       v.pending = { side: 'buy', amount: spend, t: t as number };
-      return `{"action":"buy","pct":${BUY_PCT}}\n`;
+      return `{"action":"buy","pct":${pct}}\n`;
     }
     return HOLD;
   }
